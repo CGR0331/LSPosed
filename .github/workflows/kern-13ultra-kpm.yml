@@ -1,0 +1,23 @@
+name: 内核构建 13Ultra KPM
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      android_version: "android13"
+      kernel_version: "5.15"
+      sub_level: "X"
+      display_sub: "197"
+      os_patch_level: "lts"
+      ksu_variant: "SukiSU-Nova"
+      build_channel: "正式 (Release)"
+      use_zram: true
+      use_bbg: true
+      use_net_enhance: true
+      use_kpm: true
+      enable_susfs: true
+      ksu_mode: "开启"
+      artifact_upload_mode: "上传全部"
