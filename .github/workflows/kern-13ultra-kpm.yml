@@ -1,5 +1,9 @@
 name: 内核构建 13Ultra KPM
 
+permissions:
+  contents: write
+  actions: write
+
 on:
   workflow_dispatch:
 
