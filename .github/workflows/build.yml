@@ -988,6 +988,9 @@ jobs:
           grep -q 'LOG_FILE=/dev/null' ksud-src/userspace/ksud/src/susfs_module/scripts/prelude.rs
           ! grep -q 'catch_bootlog' ksud-src/userspace/ksud/src/init_event.rs
           ! grep -q 'BOOTLOG_TIMEOUT' ksud-src/userspace/ksud/src/defs.rs
+          ! grep -q 'LOG_DIR/{' ksud-src/userspace/ksud/src/susfs_module/scripts/prelude.rs
+          ! grep -rq 'LOG_FILE="\$LOG_DIR' ksud-src/userspace/ksud/src/susfs_module/
+          echo 'susfs module templates verified: no log files will be generated'
 
       - name: 内置 ksud 交叉编译
         if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
