@@ -2399,6 +2399,14 @@ jobs:
           cp "$SRC_DIR/Image.lz4" ./bootimgs/
           cp "$SRC_DIR/Image" ./
           cp "$SRC_DIR/Image.lz4" ./
+          if [ -f scripts/kpm/kpimg ] && [ -f scripts/kpm/kptools-x86_64 ]; then
+            chmod +x scripts/kpm/kptools-x86_64
+            ./scripts/kpm/kptools-x86_64 -p -s 123 -i ./Image -k scripts/kpm/kpimg -o ./Image.kp
+            test -s ./Image.kp
+            mv ./Image.kp ./Image
+            cp ./Image ./bootimgs/Image
+            echo "kpimg appended, Image size: $(stat -c%s ./Image)"
+          fi
           gzip -n -k -f -9 ./Image > ./Image.gz
 
       - name: 生成 ksud ramdisk
