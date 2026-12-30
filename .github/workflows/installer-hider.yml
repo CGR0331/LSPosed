@@ -19,10 +19,10 @@ jobs:
           java-version: '17'
 
       - uses: android-actions/setup-android@v3
-
-      - name: 安装 Android SDK 平台与构建工具
-        run: |
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" >/dev/null
+        with:
+          packages: |
+            platforms;android-34
+            build-tools;34.0.0
 
       - name: 编译 Xposed API 桩
         run: |
