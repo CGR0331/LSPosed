@@ -18,6 +18,7 @@ jobs:
       os_patch_level: "lts"
       ksu_variant: "SukiSU-Nova"
       build_channel: "正式 (Release)"
+      ksu_commit: "1c7a221d1b6fe8bc673376c7591b9b4cacf769e9"
       use_zram: true
       use_bbg: true
       use_net_enhance: true

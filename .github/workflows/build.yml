@@ -928,6 +928,109 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}
         run: bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" KernelSU
 
+      # 内置 ksud：把去掉日志写入的 ksud 直接打进 boot 的 ramdisk，并在内核
+      # init.rc 注入里加 copy，刷完 boot 开机自动落盘 /data/adb/ksud。
+      # 设备上不需要再手动替换任何文件，重启也顶不掉。
+      - name: 内置 ksud 拉取源码
+        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        env:
+          KSU_COMMIT: ${{ inputs.ksu_commit }}
+        run: |
+          set -eux
+          KSU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
+          git init -q ksud-src
+          git -C ksud-src remote add origin "$KSU_REPO"
+          git -C ksud-src sparse-checkout init --cone
+          git -C ksud-src sparse-checkout set userspace uapi Cargo.toml Cargo.lock
+          REF="${KSU_COMMIT:-main}"
+          git -C ksud-src fetch --depth 1 --no-tags origin "$REF"
+          git -C ksud-src checkout -q --detach FETCH_HEAD
+          git -C ksud-src rev-parse --short HEAD
+          test -f ksud-src/userspace/ksud/Cargo.toml
+
+      - name: 内置 ksud 去除日志写入
+        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        run: |
+          set -eux
+          python3 - <<'PY'
+          import re, pathlib
+          base = pathlib.Path('ksud-src/userspace/ksud/src')
+
+          p = base / 'susfs_module/scripts/prelude.rs'
+          s = p.read_text()
+          assert 'LOG_FILE="$LOG_DIR/{log_file_name}"' in s, 'prelude anchor'
+          s = s.replace('LOG_FILE="$LOG_DIR/{log_file_name}"', 'LOG_FILE=/dev/null', 1)
+          s = s.replace('mkdir -p "$LOG_DIR"\n\n', '', 1)
+          p.write_text(s)
+
+          p = base / 'init_event.rs'
+          s = p.read_text()
+          s = s.replace('    let _ = catch_bootlog("logcat", &["logcat", "-b", "all"]);\n', '', 1)
+          s = s.replace('    let _ = catch_bootlog("dmesg", &["dmesg", "-w", "-r"]);\n', '', 1)
+          m = re.search(r"fn catch_bootlog\(logname: &str, command: &\[&str\]\) -> Result<\(\)> \{.*?\n\}\n", s, re.S)
+          if m:
+              s = s[:m.start()] + s[m.end():]
+          s = s.replace('use std::{path::Path, time::Instant};', 'use std::time::Instant;', 1)
+          p.write_text(s)
+
+          p = base / 'defs.rs'
+          s = p.read_text()
+          s = re.sub(r'\n[ \t]*pub const BOOTLOG_TIMEOUT: &str = "30s";\n', '\n', s, count=1)
+          p.write_text(s)
+
+          p = base / 'sulog.rs'
+          s = p.read_text()
+          assert 'pub fn spawn_sulogd() -> Result<()> {' in s, 'sulog anchor'
+          s = s.replace('pub fn spawn_sulogd() -> Result<()> {',
+                        '#[allow(unreachable_code)]\npub fn spawn_sulogd() -> Result<()> {\n    bail!("sulog is disabled in this build");', 1)
+          p.write_text(s)
+          PY
+          grep -q 'LOG_FILE=/dev/null' ksud-src/userspace/ksud/src/susfs_module/scripts/prelude.rs
+          ! grep -q 'catch_bootlog' ksud-src/userspace/ksud/src/init_event.rs
+          ! grep -q 'BOOTLOG_TIMEOUT' ksud-src/userspace/ksud/src/defs.rs
+
+      - name: 内置 ksud 交叉编译
+        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        run: |
+          set -eux
+          curl -fsSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d /tmp/ndk
+          rm -f /tmp/ndk.zip
+          NDK=/tmp/ndk/android-ndk-r27c
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          rustup target add aarch64-linux-android >/dev/null
+          export CC_aarch64_linux_android="$TC/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$TC/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$TC/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/aarch64-linux-android26-clang"
+          export KSU_LKM_BOOTSTRAP_CC="$TC/clang"
+          export LIBCLANG_PATH="$(llvm-config --libdir)"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot -I$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android"
+          cargo build --release --target aarch64-linux-android \
+            --manifest-path ksud-src/userspace/ksud/Cargo.toml
+          ls -l ksud-src/target/aarch64-linux-android/release/ksud
+          strings -a ksud-src/target/aarch64-linux-android/release/ksud | grep -c 'LOG_FILE=/dev/null'
+          ! strings -a ksud-src/target/aarch64-linux-android/release/ksud | grep -q 'dmesg.log'
+
+      - name: 内置 ksud 注入内核 init.rc
+        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -eux
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('KernelSU/kernel/runtime/ksud_integration.c')
+          s = p.read_text()
+          old = '\t"    start logd\\n"\n'
+          new = ('\t"    start logd\\n"\n'
+                 '\t"    copy /ksud " KSUD_PATH "\\n"\n'
+                 '\t"    chmod 0755 " KSUD_PATH "\\n"\n'
+                 '\t"    chown root root " KSUD_PATH "\\n"\n')
+          assert old in s, 'KERNEL_SU_RC anchor missing'
+          p.write_text(s.replace(old, new, 1))
+          PY
+          grep -n 'copy /ksud' KernelSU/kernel/runtime/ksud_integration.c
+
       - name: 应用 SUSFS 补丁
         if: env.ENABLE_SUSFS == 'true'
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -2289,6 +2392,18 @@ jobs:
           cp "$SRC_DIR/Image.lz4" ./
           gzip -n -k -f -9 ./Image > ./Image.gz
 
+      - name: 生成 ksud ramdisk
+        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
+        run: |
+          set -eux
+          rm -rf ksud-ramdisk
+          mkdir -p ksud-ramdisk bootimgs
+          cp ksud-src/target/aarch64-linux-android/release/ksud ksud-ramdisk/ksud
+          chmod 755 ksud-ramdisk/ksud
+          sha256sum ksud-ramdisk/ksud
+          ( cd ksud-ramdisk && printf 'ksud\n' | cpio -o -H newc 2>/dev/null | gzip -9n > ../bootimgs/ramdisk.cpio.gz )
+          ls -l bootimgs/ramdisk.cpio.gz
+
       - name: 创建 AnyKernel3 压缩包
         if: inputs.artifact_upload_mode == '上传全部'
         run: |
@@ -2334,7 +2449,7 @@ jobs:
         run: |
           gzip -n -k -f -9 ./Image > ./Image.gz
 
-          $MKBOOTIMG --header_version 4 --kernel Image.gz --output boot-gz.img
+          $MKBOOTIMG --header_version 4 --kernel Image.gz --ramdisk ramdisk.cpio.gz --output boot-gz.img
           $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-gz.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
           cp ./boot-gz.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-gz.img
 
