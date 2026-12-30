@@ -998,6 +998,8 @@ jobs:
           rm -f /tmp/ndk.zip
           NDK=/tmp/ndk/android-ndk-r27c
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm libclang-dev
           rustup target add aarch64-linux-android >/dev/null
           export CC_aarch64_linux_android="$TC/aarch64-linux-android26-clang"
           export CXX_aarch64_linux_android="$TC/aarch64-linux-android26-clang++"
@@ -1005,6 +1007,8 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/aarch64-linux-android26-clang"
           export KSU_LKM_BOOTSTRAP_CC="$TC/clang"
           export LIBCLANG_PATH="$(llvm-config --libdir)"
+          test -n "$LIBCLANG_PATH"
+          ls "$LIBCLANG_PATH" | grep -m1 libclang
           export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot -I$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android"
           cargo build --release --target aarch64-linux-android \
             --manifest-path ksud-src/userspace/ksud/Cargo.toml
