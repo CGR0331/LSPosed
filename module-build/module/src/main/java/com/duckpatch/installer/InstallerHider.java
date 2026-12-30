@@ -88,11 +88,8 @@ public class InstallerHider implements IXposedHookLoadPackage {
     }
 
     private static String packageOfSessionParams(SessionParams params) {
-        try {
-            return params.getAppPackageName();
-        } catch (Throwable t) {
-            return null;
-        }
+        Object value = XposedHelpers.getObjectField(params, "appPackageName");
+        return value instanceof String ? (String) value : null;
     }
 
     private static Exception notFound(String pkg) {
@@ -123,11 +120,7 @@ public class InstallerHider implements IXposedHookLoadPackage {
     }
 
     private static boolean isHidden(SessionInfo info) {
-        try {
-            String pkg = info.getAppPackageName();
-            return pkg != null && HIDDEN.contains(pkg);
-        } catch (Throwable t) {
-            return false;
-        }
+        Object value = XposedHelpers.getObjectField(info, "appPackageName");
+        return value instanceof String && HIDDEN.contains((String) value);
     }
 }
