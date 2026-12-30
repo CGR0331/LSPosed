@@ -88,3 +88,19 @@ for anchor, call in anchors:
 
 p.write_text(s)
 print('anchors patched:', hits)
+
+# sucompat：用户执行 su 时已经 escape_with_root_profile，凭据是 su，
+# 且 current 的挂载视图是 app 的真实 /data，这是成功概率最高的落点
+sp = root / 'feature/sucompat.c'
+ss = sp.read_text()
+if 'ksu_install_embedded_ksud' not in ss:
+    a3 = 'pr_info("ksu_handle_execveat_sucompat: su->ksud!\\n");'
+    if a3 in ss:
+        ss = ss.replace('int ksu_handle_execveat_sucompat(',
+                        'extern void ksu_install_embedded_ksud(void);\n\nint ksu_handle_execveat_sucompat(', 1)
+        ss = ss.replace(a3, a3 + '\n\tksu_install_embedded_ksud();', 1)
+        sp.write_text(ss)
+        print('sucompat anchor installed')
+    else:
+        print('sucompat anchor missing')
+
