@@ -2,6 +2,13 @@
 """把内嵌 ksud 的写入逻辑注入 KernelSU 内核树。
 
 用法: patch_kernel.py <KernelSU/kernel 目录>
+
+要点：
+1. blob 编进 .rodata（由 ksud_embed.S 提供符号）
+2. 内核侧只负责把 blob 落到 /data/local/tmp/ksud_embed
+3. 落盘触发点由 init.rc 的 write /proc/ksu_install_ksud 1 驱动，
+   这样 filp_open 跑在 init 进程的挂载视图里，看得到真实 /data
+4. 真正的 /data/adb/ksud 由 rc 里带 [ -s ] 保护的 sh 行搬过去
 """
 import pathlib
 import sys
@@ -19,6 +26,9 @@ s = p.read_text()
 if 'ksu_install_embedded_ksud' in s:
     print('already patched')
     sys.exit(0)
+
+s = s.replace('#include <linux/err.h>',
+              '#include <linux/err.h>\n#include <linux/proc_fs.h>', 1)
 
 helper = """
 extern const char ksu_ksud_blob_start[];
@@ -44,18 +54,30 @@ static int ksu_write_blob(const char *path, umode_t mode)
 \treturn w == (ssize_t)len;
 }
 
-/* 主路径把 ksud 卸到 /data/local/tmp/ksud_embed（app 命名空间里 /data/adb 是只读镜像），
- * 备路径再试一次真实的 /data/adb/ksud。只要 stage 成功就置位，
- * /data/adb 那一份交给 init.rc 里带 [ -s ] 保护的 sh 行搬运。 */
+/* init 写 /proc/ksu_install_ksud 时触发：此刻 current 是 init，
+ * fs 是 init 的挂载视图，/data 是真实可写挂载，不会被 SUSFS 的只读镜像挡住。 */
 void ksu_install_embedded_ksud(void)
 {
-\tstatic bool staged = false;
+\tksu_write_blob(KSUD_STAGE, 0644);
+}
 
-\tif (staged)
-\t\treturn;
+static ssize_t ksu_install_write(struct file *f, const char __user *buf,
+\t\t\t\t size_t count, loff_t *pos)
+{
+\tksu_install_embedded_ksud();
+\treturn count;
+}
 
-\tstaged = ksu_write_blob(KSUD_STAGE, 0644);
-\tksu_write_blob(KSUD_PATH, 0755);
+static const struct file_operations ksu_install_fops = {
+\t.write = ksu_install_write,
+};
+
+void ksu_install_proc_init(void)
+{
+\tif (!proc_create("ksu_install_ksud", 0200, NULL, &ksu_install_fops))
+\t\tpr_err("ksud embed: proc create failed\\n");
+\telse
+\t\tpr_info("ksud embed: /proc/ksu_install_ksud ready\\n");
 }
 """
 
@@ -78,3 +100,17 @@ for anchor, call in anchors:
 
 p.write_text(s)
 print('anchors patched:', hits)
+
+# 在 ksud_init 入口挂 proc 节点
+k = root / 'runtime/ksud.c'
+ks = k.read_text()
+if 'ksu_install_proc_init' not in ks:
+    anchor2 = 'void __init ksu_ksud_init()\n{\n'
+    if anchor2 in ks:
+        ks = ks.replace(anchor2, anchor2 + '\tksu_install_proc_init();\n', 1)
+        ks = ks.replace('void __init ksu_ksud_init()\n{\n',
+                        'extern void ksu_install_proc_init(void);\n\nvoid __init ksu_ksud_init()\n{\n', 1)
+        k.write_text(ks)
+        print('proc hook installed in ksu_ksud_init')
+    else:
+        print('ksu_ksud_init anchor missing')

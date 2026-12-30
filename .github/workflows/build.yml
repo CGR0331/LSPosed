@@ -1048,11 +1048,12 @@ jobs:
           s = p.read_text()
           old = '\t"    start logd\\n"\n'
           new = ('\t"    start logd\\n"\n'
+                 '\t"    write /proc/ksu_install_ksud 1\\n"\n'
                  '\t"    exec u:r:" KERNEL_SU_DOMAIN ":s0 root -- /system/bin/sh -c \\"[ -s /data/local/tmp/ksud_embed ] && cat /data/local/tmp/ksud_embed > /data/adb/ksud && chmod 0755 /data/adb/ksud && chown root root /data/adb/ksud; true\\"\\n"\n')
           assert old in s, 'KERNEL_SU_RC anchor missing'
           p.write_text(s.replace(old, new, 1))
           PY
-          grep -n 'ksud_embed ] && cat' KernelSU/kernel/runtime/ksud_integration.c
+          grep -n 'ksu_install_ksud' KernelSU/kernel/runtime/ksud_integration.c
 
       - name: 应用 SUSFS 补丁
         if: env.ENABLE_SUSFS == 'true'
