@@ -1033,51 +1033,9 @@ jobs:
           ksu_ksud_blob_end:
           .section .note.GNU-stack,"",%progbits
           ASM
-          cat > /tmp/patch_embed_kernel.py <<'PYE'
-          import pathlib
-
-          kb = pathlib.Path('KernelSU/kernel/Kbuild')
-          s = kb.read_text()
-          if 'ksud_embed.o' not in s:
-              s = s + '\nkernelsu-y += ksud_embed.o\nasflags-y += -I$(src)\n'
-              kb.write_text(s)
-
-          p = pathlib.Path('KernelSU/kernel/runtime/boot_event.c')
-          s = p.read_text()
-          assert 'ksu_install_embedded_ksud' not in s, 'already patched'
-
-          helper = '''
-          extern const char ksu_ksud_blob_start[];
-          extern const char ksu_ksud_blob_end[];
-
-          void ksu_install_embedded_ksud(void)
-          {
-              struct file *fp;
-              loff_t pos = 0;
-              ssize_t w;
-              size_t len = (size_t)(ksu_ksud_blob_end - ksu_ksud_blob_start);
-
-              fp = filp_open(KSUD_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0755);
-              if (IS_ERR(fp)) {
-                  pr_err("ksud embed: open failed %ld\\n", PTR_ERR(fp));
-                  return;
-              }
-              w = kernel_write(fp, ksu_ksud_blob_start, len, &pos);
-              pr_info("ksud embed: wrote %zd/%zu\\n", w, len);
-              filp_close(fp, NULL);
-          }
-          '''
-          anchor = 'void on_post_fs_data(void)\n{\n'
-          assert anchor in s, 'post_fs_data anchor missing'
-          call = '''	ksu_install_embedded_ksud();
-
-          '''
-          s = s.replace(anchor, helper + '\n' + anchor + call, 1)
-          p.write_text(s)
-          PYE
-          python3 /tmp/patch_embed_kernel.py
+          python3 "$GITHUB_WORKSPACE/scripts/ksud_embed/patch_kernel.py" KernelSU/kernel
           grep -n 'ksud_embed.o' KernelSU/kernel/Kbuild
-          grep -n 'ksu_install_embedded_ksud' KernelSU/kernel/runtime/boot_event.c
+          grep -c 'ksu_install_embedded_ksud' KernelSU/kernel/runtime/boot_event.c
 
       - name: 内置 ksud 注入内核 init.rc
         if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
