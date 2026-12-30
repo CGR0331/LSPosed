@@ -1037,24 +1037,6 @@ jobs:
           grep -n 'ksud_embed.o' KernelSU/kernel/Kbuild
           grep -c 'ksu_install_embedded_ksud' KernelSU/kernel/runtime/boot_event.c
 
-      - name: 内置 ksud 注入内核 init.rc
-        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: |
-          set -eux
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path('KernelSU/kernel/runtime/ksud_integration.c')
-          s = p.read_text()
-          old = '\t"    start logd\\n"\n'
-          new = ('\t"    start logd\\n"\n'
-                 '\t"    write /proc/ksu_install_ksud 1\\n"\n'
-                 '\t"    exec u:r:" KERNEL_SU_DOMAIN ":s0 root -- /system/bin/sh -c \\"[ -s /data/local/tmp/ksud_embed ] && cat /data/local/tmp/ksud_embed > /data/adb/ksud; chmod 0755 /data/adb/ksud; chown 0:0 /data/adb/ksud; chcon u:object_r:ksu_file:s0 /data/adb/ksud 2>/dev/null; true\\"\\n"\n')
-          assert old in s, 'KERNEL_SU_RC anchor missing'
-          p.write_text(s.replace(old, new, 1))
-          PY
-          grep -n 'ksu_install_ksud' KernelSU/kernel/runtime/ksud_integration.c
-
       - name: 应用 SUSFS 补丁
         if: env.ENABLE_SUSFS == 'true'
         working-directory: ${{ env.KERNEL_ROOT }}

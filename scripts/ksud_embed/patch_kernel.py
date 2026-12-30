@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""把内嵌 ksud 的写入逻辑注入 KernelSU 内核树。
+"""把内嵌 ksud 的写入逻辑注入 KernelSU 内核树（零暴露版）。
 
 用法: patch_kernel.py <KernelSU/kernel 目录>
 
-关键点：
-1. blob 编进 .rodata（ksud_embed.S 提供 ksu_ksud_blob_start/end）
-2. SUSFS 的 sus_path 对非 su 上下文访问 /data/adb 返回 -EROFS，
-   所以写盘前用 override_creds(ksu_cred) 切到 su 凭据，路径不再被伪装拦截
-3. 触发点由 init 写 /proc/ksu_install_ksud，current 是 init，/data 是真实 rw 挂载
-4. 权限与 SELinux 标签在 rc 里由 sh 兜底
+设计约束：
+1. blob 编进 .rodata，写入全程在内核内存里完成
+2. 不注册任何 proc/sysfs 节点
+3. 不往 /data/local/tmp 或任何可枚举目录落明文中间文件
+4. 只覆盖已存在的 /data/adb/ksud，O_TRUNC 复用 inode，ksu_file 标签原样保留
+5. 写盘瞬间 override_creds(ksu_cred)，避开 SUSFS sus_path 的 EROFS 伪装，
+   写完立即 revert_creds，用户态观察不到任何差异
 """
 import pathlib
 import sys
@@ -27,64 +28,44 @@ if 'ksu_install_embedded_ksud' in s:
     print('already patched')
     sys.exit(0)
 
-if '#include <linux/proc_fs.h>' not in s:
+if '#include <linux/cred.h>' not in s:
     s = s.replace('#include <linux/err.h>',
-                  '#include <linux/err.h>\n#include <linux/cred.h>\n#include <linux/proc_fs.h>', 1)
+                  '#include <linux/err.h>\n#include <linux/cred.h>', 1)
 
 helper = """
 extern const char ksu_ksud_blob_start[];
 extern const char ksu_ksud_blob_end[];
 extern struct cred *ksu_cred;
 
-#define KSUD_STAGE "/data/local/tmp/ksud_embed"
-
-static int ksu_write_blob(const char *path, umode_t mode)
-{
-\tstruct file *fp;
-\tconst struct cred *saved;
-\tloff_t pos = 0;
-\tssize_t w;
-\tsize_t len = (size_t)(ksu_ksud_blob_end - ksu_ksud_blob_start);
-
-\t/* SUSFS 的 sus_path 会把非 su 上下文的 /data/adb 访问伪装成 EROFS，
-\t * 这里借用 ksu_cred 走 su 身份，落到真实 f2fs 上。 */
-\tsaved = override_creds(ksu_cred);
-\tfp = filp_open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
-\tif (IS_ERR(fp)) {
-\t\trevert_creds(saved);
-\t\tpr_err("ksud embed: %s open failed %ld\\n", path, PTR_ERR(fp));
-\t\treturn 0;
-\t}
-\tw = kernel_write(fp, ksu_ksud_blob_start, len, &pos);
-\tfilp_close(fp, NULL);
-\trevert_creds(saved);
-\tpr_info("ksud embed: %s wrote %zd/%zu\\n", path, w, len);
-\treturn w == (ssize_t)len;
-}
-
+/* 直接把编进 .rodata 的 ksud 覆盖回 /data/adb/ksud。
+ * SUSFS 的 sus_path 会把非 su 上下文对该路径的访问伪装成 EROFS，
+ * 因此只在这条 write 上切到 ksu_cred，结束后立刻还原。
+ * O_TRUNC 复用 inode，ksu_file 标签与 stat 结果都不变。 */
 void ksu_install_embedded_ksud(void)
 {
-\tksu_write_blob(KSUD_STAGE, 0644);
-\tksu_write_blob(KSUD_PATH, 0755);
-}
+	static bool installed = false;
+	struct file *fp;
+	const struct cred *saved;
+	loff_t pos = 0;
+	ssize_t w;
+	size_t len = (size_t)(ksu_ksud_blob_end - ksu_ksud_blob_start);
 
-static ssize_t ksu_install_write(struct file *f, const char __user *buf,
-\t\t\t\t size_t count, loff_t *pos)
-{
-\tksu_install_embedded_ksud();
-\treturn count;
-}
+	if (installed)
+		return;
 
-static const struct file_operations ksu_install_fops = {
-\t.write = ksu_install_write,
-};
-
-void ksu_install_proc_init(void)
-{
-\tif (!proc_create("ksu_install_ksud", 0200, NULL, &ksu_install_fops))
-\t\tpr_err("ksud embed: proc create failed\\n");
-\telse
-\t\tpr_info("ksud embed: /proc/ksu_install_ksud ready\\n");
+	saved = override_creds(ksu_cred);
+	fp = filp_open(KSUD_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (IS_ERR(fp)) {
+		revert_creds(saved);
+		pr_err("ksud embed: open failed %ld\\n", PTR_ERR(fp));
+		return;
+	}
+	w = kernel_write(fp, ksu_ksud_blob_start, len, &pos);
+	filp_close(fp, NULL);
+	revert_creds(saved);
+	pr_info("ksud embed: wrote %zd/%zu\\n", w, len);
+	if (w == (ssize_t)len)
+		installed = true;
 }
 """
 
@@ -107,15 +88,3 @@ for anchor, call in anchors:
 
 p.write_text(s)
 print('anchors patched:', hits)
-
-k = root / 'runtime/ksud.c'
-ks = k.read_text()
-if 'ksu_install_proc_init' not in ks:
-    anchor2 = 'void __init ksu_ksud_init()\n{\n'
-    if anchor2 in ks:
-        ks = ks.replace(anchor2,
-                        'extern void ksu_install_proc_init(void);\n\nvoid __init ksu_ksud_init()\n{\n\tksu_install_proc_init();\n', 1)
-        k.write_text(ks)
-        print('proc hook installed in ksu_ksud_init')
-    else:
-        print('ksu_ksud_init anchor missing')
