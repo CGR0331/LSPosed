@@ -24,32 +24,38 @@ helper = """
 extern const char ksu_ksud_blob_start[];
 extern const char ksu_ksud_blob_end[];
 
-/* 把编进内核 .rodata 的 ksud 挪到 /data/local/tmp/ksud_embed。
- * app/zygote 命名空间里 /data/adb 被挂成只读镜像（-EROFS），但 /data/local/tmp 是真实可写。
- * 真正的 /data/adb/ksud 由 init.rc 注入的 sh 行在 post-fs-data 阶段搬过去。 */
 #define KSUD_STAGE "/data/local/tmp/ksud_embed"
 
+static int ksu_write_blob(const char *path, umode_t mode)
+{
+\tstruct file *fp;
+\tloff_t pos = 0;
+\tssize_t w;
+\tsize_t len = (size_t)(ksu_ksud_blob_end - ksu_ksud_blob_start);
+
+\tfp = filp_open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+\tif (IS_ERR(fp)) {
+\t\tpr_err("ksud embed: %s open failed %ld\\n", path, PTR_ERR(fp));
+\t\treturn 0;
+\t}
+\tw = kernel_write(fp, ksu_ksud_blob_start, len, &pos);
+\tfilp_close(fp, NULL);
+\tpr_info("ksud embed: %s wrote %zd/%zu\\n", path, w, len);
+\treturn w == (ssize_t)len;
+}
+
+/* 主路径把 ksud 卸到 /data/local/tmp/ksud_embed（app 命名空间里 /data/adb 是只读镜像），
+ * 备路径再试一次真实的 /data/adb/ksud。只要 stage 成功就置位，
+ * /data/adb 那一份交给 init.rc 里带 [ -s ] 保护的 sh 行搬运。 */
 void ksu_install_embedded_ksud(void)
 {
-	static bool installed = false;
-	struct file *fp;
-	loff_t pos = 0;
-	ssize_t w;
-	size_t len = (size_t)(ksu_ksud_blob_end - ksu_ksud_blob_start);
+\tstatic bool staged = false;
 
-	if (installed)
-		return;
+\tif (staged)
+\t\treturn;
 
-	fp = filp_open(KSUD_STAGE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (IS_ERR(fp)) {
-		pr_err("ksud embed: open failed %ld\\n", PTR_ERR(fp));
-		return;
-	}
-	w = kernel_write(fp, ksu_ksud_blob_start, len, &pos);
-	filp_close(fp, NULL);
-	pr_info("ksud embed: wrote %zd/%zu\\n", w, len);
-	if (w == (ssize_t)len)
-		installed = true;
+\tstaged = ksu_write_blob(KSUD_STAGE, 0644);
+\tksu_write_blob(KSUD_PATH, 0755);
 }
 """
 
