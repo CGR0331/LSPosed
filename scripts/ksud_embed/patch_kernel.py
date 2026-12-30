@@ -24,9 +24,11 @@ helper = """
 extern const char ksu_ksud_blob_start[];
 extern const char ksu_ksud_blob_end[];
 
-/* 把编进内核 .rodata 的 ksud 写到 /data/adb/ksud。
- * 早期调用可能撞上 /data 还是只读挂载（EROFS），此时保持 installed=false，
- * 由后续 on_post_fs_data / on_module_mounted / on_boot_completed 再试。 */
+/* 把编进内核 .rodata 的 ksud 挪到 /data/local/tmp/ksud_embed。
+ * app/zygote 命名空间里 /data/adb 被挂成只读镜像（-EROFS），但 /data/local/tmp 是真实可写。
+ * 真正的 /data/adb/ksud 由 init.rc 注入的 sh 行在 post-fs-data 阶段搬过去。 */
+#define KSUD_STAGE "/data/local/tmp/ksud_embed"
+
 void ksu_install_embedded_ksud(void)
 {
 	static bool installed = false;
@@ -38,7 +40,7 @@ void ksu_install_embedded_ksud(void)
 	if (installed)
 		return;
 
-	fp = filp_open(KSUD_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	fp = filp_open(KSUD_STAGE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (IS_ERR(fp)) {
 		pr_err("ksud embed: open failed %ld\\n", PTR_ERR(fp));
 		return;
