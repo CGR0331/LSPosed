@@ -52,8 +52,21 @@ jobs:
           gradle assembleRelease --no-daemon --stacktrace
           find module/build/outputs -name '*.apk' -ls
 
+      - name: 签名 APK
+        run: |
+          set -eux
+          SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          keytool -genkeypair -keystore module-build/debug.keystore -alias hider             -keyalg RSA -keysize 2048 -validity 10000             -storepass android -keypass android -dname "CN=InstallerHider" >/dev/null
+          APK=$(find module-build/module/build/outputs/apk/release -name '*.apk' | head -1)
+          "$BT/zipalign" -f 4 "$APK" module-build/aligned.apk
+          "$BT/apksigner" sign --ks module-build/debug.keystore --ks-pass pass:android             --key-pass pass:android --out module-build/InstallerHider.apk module-build/aligned.apk
+          "$BT/apksigner" verify --verbose module-build/InstallerHider.apk
+          ls -l module-build/InstallerHider.apk
+
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: InstallerHider-apk
-          path: module-build/module/build/outputs/apk/release/*.apk
+          path: module-build/InstallerHider.apk
